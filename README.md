@@ -5,7 +5,7 @@ Open-source [MCP](https://modelcontextprotocol.io) server for **Fortnox**, the S
 - **Read-only by default.** Write tools are not even registered unless you turn them on.
 - **Reports Fortnox has no endpoint for**: income statement, balance sheet, receivables and payables ageing, monthly totals per account. Built from one SIE export per financial year, so they match the books exactly.
 - **The whole API for reading.** 24 curated tools, plus `fortnox_get` for any of Fortnox's ~140 other read endpoints (assets, contracts, employees, price lists, warehouse…), checked against an allowlist generated from Fortnox's published OpenAPI document. Nothing that sends, prints or deletes is reachable.
-- **Drafts, not actions.** With writes enabled, the server can create customers, offers, orders and *unbooked, unsent* invoice drafts. Every write returns a preview first and needs `confirm: true`. Bookkeeping, payments, sending and deleting stay in Fortnox, with a person.
+- **Drafts, not actions.** With writes enabled, the server can create customers, offers, orders and *unbooked, unsent* invoice drafts, and correct such a draft before it is booked. Every write returns a preview first and needs `confirm: true`. Bookkeeping, payments, sending and deleting stay in Fortnox, with a person.
 - **Built for Fortnox's quirks**: rotating refresh tokens saved before use, a shared refresh for concurrent calls, requests paced under Fortnox's 25-per-5-seconds limit, CP437 SIE decoding.
 
 Built and maintained by [Walma](https://walma.ai). The setup guide is [Fortnox MCP on walma.ai](https://walma.ai/guider/mcp/fortnox-mcp).
@@ -21,7 +21,7 @@ Built and maintained by [Walma](https://walma.ai). The setup guide is [Fortnox M
 | Bookkeeping | `list_accounts`, `list_vouchers`, `get_voucher` |
 | Reports | `income_statement`, `balance_sheet`, `account_totals_by_month`, `receivables_aging`, `payables_aging` |
 | Everything else (read) | `list_endpoints`, `fortnox_get` |
-| Writes (opt-in, drafts) | `create_customer`, `create_invoice_draft`, `create_offer`, `create_order` |
+| Writes (opt-in, drafts) | `create_customer`, `create_invoice_draft`, `update_invoice_draft`, `create_offer`, `create_order` |
 
 ## Setup
 
@@ -96,6 +96,7 @@ Then ask, for example:
 ## Safety model
 
 - Read tools carry `readOnlyHint`; write tools are absent unless `FORTNOX_ENABLE_WRITES=true`.
+- `update_invoice_draft` only touches invoices that are unbooked, unsent and not cancelled; its preview shows the invoice before and after, and given rows replace all existing rows.
 - Writes return a dry-run preview of the exact request body. The model is instructed to show it and wait for approval before calling again with `confirm: true`.
 - A `POST` is never retried after a server error, since Fortnox may already have created the document.
 - `fortnox_get` only reaches paths in `src/paths.ts`, generated from Fortnox's OpenAPI document by `scripts/gen-paths.py`, minus endpoints that send (email, e-print, e-invoice), return files, or belong to the bank and developer programmes.

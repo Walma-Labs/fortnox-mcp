@@ -38,7 +38,7 @@ async function connect(fetchFn: FetchFn, enableWrites = false) {
 const json = (r: any) => JSON.parse(r.content[0].text);
 const call = (mcp: Client, name: string, args: Record<string, unknown> = {}) => mcp.callTool({ name, arguments: args });
 
-const WRITE_TOOLS = ["create_customer", "create_invoice_draft", "create_offer", "create_order"];
+const WRITE_TOOLS = ["create_customer", "create_invoice_draft", "update_invoice_draft", "create_offer", "create_order"];
 
 describe("tool registration", () => {
   it("is read-only by default", async () => {
@@ -166,6 +166,50 @@ describe("writes", () => {
     const r: any = await call(mcp, "create_customer", { name: "Acme AB", confirm: true });
     expect(r.isError).toBe(true);
     expect(m.calls).toHaveLength(1);
+  });
+});
+
+describe("update_invoice_draft", () => {
+  const draft = (over: Record<string, unknown> = {}) => ({
+    Invoice: { DocumentNumber: "75", CustomerName: "Kund AB", Booked: false, Sent: false, Cancelled: false, Net: 33800, Total: 42250, YourReference: "191",
+      InvoiceRows: [{ ArticleNumber: "10", Description: "Next ecom", DeliveredQuantity: "26", Price: 1300, AccountNumber: 3001, VAT: 25, Unit: "h" }], ...over },
+  });
+  const args = { document_number: "75", rows: [{ article_number: "10", description: "Next ecom", quantity: 25, price: 1300, account_number: 3001, vat: 25, unit: "h" }] };
+
+  it("previews before/after with only a GET, then PUTs on confirm after re-checking", async () => {
+    const m = mockFetch((c) => ({ json: c.method === "PUT" ? draft({ InvoiceRows: [{ ...draft().Invoice.InvoiceRows[0], DeliveredQuantity: "25" }], Net: 32500 }) : draft() }));
+    const mcp = await connect(m.fn, true);
+    const dry = json(await call(mcp, "update_invoice_draft", args));
+    expect(dry.dry_run).toBe(true);
+    expect(m.calls.map((c) => c.method)).toEqual(["GET"]);
+    expect(dry.before.rows[0].Quantity).toBe(26);
+    expect(dry.net_after_excl_vat).toBe(32500);
+    expect(dry.body.Invoice.InvoiceRows[0].DeliveredQuantity).toBe(25);
+
+    const done = json(await call(mcp, "update_invoice_draft", { ...args, confirm: true }));
+    expect(m.calls.map((c) => c.method)).toEqual(["GET", "GET", "PUT"]);
+    expect(m.calls[2]!.url.pathname).toBe("/3/invoices/75");
+    expect(done.rows[0].Quantity).toBe(25);
+  });
+
+  for (const [flag, label] of [["Booked", "booked"], ["Sent", "sent"], ["Cancelled", "cancelled"]] as const) {
+    it(`refuses a ${label} invoice and never PUTs`, async () => {
+      const m = mockFetch(() => ({ json: draft({ [flag]: true }) }));
+      const mcp = await connect(m.fn, true);
+      for (const confirm of [false, true]) {
+        const r: any = await call(mcp, "update_invoice_draft", { ...args, confirm });
+        expect(r.isError).toBe(true);
+      }
+      expect(m.calls.every((c) => c.method === "GET")).toBe(true);
+    });
+  }
+
+  it("refuses an empty change", async () => {
+    const m = mockFetch(() => ({ json: draft() }));
+    const mcp = await connect(m.fn, true);
+    const r: any = await call(mcp, "update_invoice_draft", { document_number: "75", confirm: true });
+    expect(r.isError).toBe(true);
+    expect(m.calls).toHaveLength(0);
   });
 });
 
