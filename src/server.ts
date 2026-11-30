@@ -641,6 +641,76 @@ export function createFortnoxServer(opts: CreateServerOptions = {}): McpServer {
     });
   }));
 
+  // Fix a draft before a person books and sends it: only unbooked, unsent, uncancelled invoices.
+  server.registerTool("update_invoice_draft", {
+    title: "Update invoice draft",
+    description:
+      "Change an existing customer invoice that is still an unbooked, unsent, uncancelled DRAFT. " +
+      "rows, when given, REPLACE all rows on the invoice (send every row that should remain). Header fields are changed only when given. " +
+      "Refuses booked, sent or cancelled invoices. Never books or sends. Preview (before/after) first; confirm: true to update.",
+    inputSchema: {
+      document_number: z.string().min(1),
+      rows: z.array(row).min(1).max(200).optional().describe("Full new set of rows; replaces all existing rows"),
+      invoice_date: date.optional(),
+      due_date: date.optional(),
+      your_reference: z.string().optional(),
+      our_reference: z.string().optional(),
+      your_order_number: z.string().optional(),
+      comments: z.string().max(1024).optional(),
+      confirm,
+    },
+    annotations: WRITE,
+  }, async (a) => run(async () => {
+    const path = `/3/invoices/${enc(a.document_number)}`;
+    const load = async () => (await client.get<{ Invoice: Record<string, any> }>(path)).Invoice;
+    const guard = (inv: Record<string, any>) => {
+      const s = (v: unknown) => v === true || v === "true";
+      if (s(inv.Booked)) throw new Error(`Invoice ${a.document_number} is booked and cannot be changed here. Credit it in Fortnox instead.`);
+      if (s(inv.Cancelled)) throw new Error(`Invoice ${a.document_number} is cancelled.`);
+      if (s(inv.Sent)) throw new Error(`Invoice ${a.document_number} has already been sent and cannot be changed here.`);
+    };
+    const header = pick({
+      InvoiceDate: a.invoice_date, DueDate: a.due_date, YourReference: a.your_reference, OurReference: a.our_reference,
+      YourOrderNumber: a.your_order_number, Remarks: a.comments,
+    }, ["InvoiceDate", "DueDate", "YourReference", "OurReference", "YourOrderNumber", "Remarks"]);
+    if (!a.rows && Object.keys(header).length === 0) throw new Error("Nothing to change: give rows and/or header fields.");
+    const body = { Invoice: { ...header, ...(a.rows ? { InvoiceRows: docRows(a.rows, "DeliveredQuantity") } : {}) } };
+
+    const before = await load();
+    guard(before);
+    const rowView = (r: Record<string, any>) => pick({
+      ArticleNumber: r.ArticleNumber, Description: r.Description, Quantity: Number(r.DeliveredQuantity), Price: Number(r.Price),
+      AccountNumber: r.AccountNumber, VAT: r.VAT, Unit: r.Unit,
+    }, ["ArticleNumber", "Description", "Quantity", "Price", "AccountNumber", "VAT", "Unit"]);
+
+    if (!a.confirm) {
+      const afterRows = a.rows ? a.rows.map((r) => ({ ...r })) : undefined;
+      const net = afterRows ? round(afterRows.reduce((s, r) => s + r.quantity * r.price, 0)) : Number(before.Net);
+      return {
+        dry_run: true,
+        would: `PUT ${path}`,
+        what: `Update invoice draft ${a.document_number} for ${before.CustomerName} (stays unbooked and unsent)`,
+        before: {
+          ...pick(before, ["InvoiceDate", "DueDate", "YourReference", "OurReference", "YourOrderNumber", "Remarks", "Net", "Total"]),
+          rows: (before.InvoiceRows ?? []).map(rowView),
+        },
+        changes: { ...header, ...(afterRows ? { rows_replaced_with: afterRows } : {}) },
+        net_after_excl_vat: net,
+        warning: a.rows ? "All existing rows are replaced by the rows given. Rows not listed are removed." : undefined,
+        body,
+        next: "Show the before/after to the user. If they approve, call the same tool again with the same arguments and confirm: true.",
+      };
+    }
+
+    // "before" was loaded and guarded just above, in this same call, right before the PUT.
+    const inv = (await client.put<{ Invoice: Record<string, unknown> }>(path, body)).Invoice;
+    return {
+      ...pick(inv, [...INVOICE_ROW, "Net", "TotalVAT", "YourReference"]),
+      rows: ((inv.InvoiceRows as Record<string, any>[]) ?? []).map(rowView),
+      note: "Draft updated. Still unbooked and unsent. Review, book and send it in Fortnox.",
+    };
+  }));
+
   server.registerTool("create_offer", {
     title: "Create offer",
     description: "Create a quote/offer (offert) for a customer. Not sent. Preview first; confirm: true to create.",
